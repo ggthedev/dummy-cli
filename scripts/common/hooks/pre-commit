@@ -1,0 +1,34 @@
+#!/bin/sh
+# Runs before every commit. It formats the code, then checks it with the linter.
+# If the formatter changed something, the commit stops so you can look at it first.
+# A commit with only documents in it is not checked.
+git diff --cached --name-only | grep -qvE '(\.md$|^docs/|^LICENSE$|^NOTICE$|^$)' || exit 0
+
+# Git sets GIT_* for its hooks. They would confuse tools that use git themselves.
+run() { env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_PREFIX make --no-print-directory "$1" >"$log" 2>&1; }
+# Each staged file as "content-id name". $bad remembers versions the formatter had to
+# change, so they can't be committed by simply trying again without git add.
+staged() { git -c core.quotePath=off diff --cached --raw --no-abbrev --no-renames --diff-filter=AM | awk -F'\t' '{ split($1, a, " "); print a[4], $2 }'; }
+bad="$(git rev-parse --git-dir)/not-formatted"
+sums() { git ls-files -z | xargs -0 cksum 2>/dev/null; }
+log=$(mktemp); old=$(mktemp); new=$(mktemp); partly=$(mktemp); trap 'rm -f "$log" "$old" "$new" "$partly"' EXIT
+fail() { { echo "Commit stopped: $1"; [ ! -s "$2" ] || tail -n 40 "$2"; echo "$3"; } >&2; exit 1; }
+
+echo "Checking format and lint..." >&2
+if [ -f "$bad" ]; then
+  staged | grep -Fxf "$bad" | cut -d' ' -f2- | sed 's/^/  /' >"$log"
+  [ ! -s "$log" ] || fail "these files are still staged as they were before formatting." "$log" "Add them with git add, and commit again."
+  rm -f "$bad"
+fi
+git -c core.quotePath=off diff --name-only >"$partly"
+sums >"$old"
+run fmt || fail "\"make fmt\" failed." "$log" "Fix that and commit again. If a tool is missing, run make doctor."
+sums >"$new"
+diff "$old" "$new" | sed -n 's/^> [0-9]* [0-9]* /  /p' >"$log"
+if [ -s "$log" ]; then
+  staged | while read -r id name; do
+    grep -Fxq "  $name" "$log" && ! grep -Fxq "$name" "$partly" && echo "$id $name"
+  done >"$bad"
+fi
+[ ! -s "$log" ] || fail "the formatter changed these files." "$log" "Look at the changes, add them with git add, and commit again."
+run lint || fail "\"make lint\" found problems." "$log" "Fix them and commit again."

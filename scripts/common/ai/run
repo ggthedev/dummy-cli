@@ -1,0 +1,35 @@
+#!/bin/sh
+# Runs an AI tool as usual. When it closes, it reminds you if the project changed
+# but docs/misc/HANDOFF.md did not. claude, codex, agy and gemini are links to this
+# file; .envrc puts this folder first on the PATH while you are in the project.
+tool=$(basename "$0")
+here=$(cd "$(dirname "$0")" && pwd -P)
+root=$(cd "$here/../../.." && pwd -P)
+
+# Find the real tool: the first one on the PATH outside this folder.
+real=; old_ifs=$IFS; IFS=:
+for dir in $PATH; do
+  [ -n "$dir" ] && [ -x "$dir/$tool" ] && [ ! -d "$dir/$tool" ] || continue
+  [ "$(cd "$dir" && pwd -P)" = "$here" ] && continue
+  real=$dir/$tool; break
+done
+IFS=$old_ifs
+[ -n "$real" ] || { echo "$tool is not installed." >&2; exit 127; }
+
+handoff() { cksum < "$root/docs/misc/HANDOFF.md" 2>/dev/null; }
+project() { (cd "$root" && git rev-parse HEAD; git status --porcelain; git diff HEAD | cksum) 2>/dev/null; }
+
+handoff_before=$(handoff); project_before=$(project)
+trap : INT          # Ctrl-C is for the tool, not for this script
+"$real" "$@"; status=$?
+trap - INT
+
+if [ -t 1 ] && [ "$(handoff)" = "$handoff_before" ] && [ "$(project)" != "$project_before" ]; then
+  printf '\nNo handoff was written, and the project has changed.\n'
+  case $tool in
+    claude) echo "Go back with: claude --continue    then say: wrap up" ;;
+    codex)  echo "Go back with: codex resume --last  then say: wrap up" ;;
+    *)      echo "Open $tool again and say: wrap up" ;;
+  esac
+fi
+exit $status
